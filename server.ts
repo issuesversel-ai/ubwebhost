@@ -37,21 +37,11 @@ function writeJsonFile(filename: string, data: any) {
 
 // Initial Seeds
 const DEFAULT_SETTINGS = {
-  bkashNumber: '01349782631',
-  nagadNumber: '01768782530',
+  bkashNumber: '',
+  nagadNumber: '',
   rocketNumber: '',
-  bkashNumbers: [
-    '01349782631',
-    '01318097241',
-    '01357287095'
-  ],
-  nagadNumbers: [
-    '01768782530',
-    '01349845888',
-    '01349845906',
-    '01349845902',
-    '01347246605'
-  ],
+  bkashNumbers: Array(10).fill(''),
+  nagadNumbers: Array(10).fill(''),
   activeBkashIndex: 0,
   activeNagadIndex: 0,
   marqueeNotice: '🎉 UB999 অফিশিয়াল প্ল্যাটফর্মে স্বাগতম! প্রথম ডিপোজিটে ১০০% ওয়েলকাম বোনাস!',
@@ -59,7 +49,7 @@ const DEFAULT_SETTINGS = {
   aviatorNextTarget: 2.85,
   aviatorRigMode: 'auto',
   firebaseRtdbUrl: 'https://ub999-web-signal-default-rtdb.firebaseio.com',
-  updatedAt: 1791961001287
+  updatedAt: 0
 };
 
 const INITIAL_DEPOSITS: any[] = [];
