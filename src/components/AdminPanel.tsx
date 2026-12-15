@@ -11,10 +11,9 @@ import {
   LogOut
 } from 'lucide-react';
 import {
-  verifyAdminPassword,
-  createAdminSession,
-  hasValidAdminSession,
-  clearAdminSession
+  subscribeToAdminAuth,
+  signInAdminWithEmailPassword,
+  signOutAdmin
 } from '../utils/adminAuth';
 import {
   subscribeToSettings,
@@ -46,11 +45,32 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSignalApp }) => {
-  // Authentication State (verified via salted SHA-256 — password never stored in code)
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => hasValidAdminSession());
+  // Firebase Admin Authentication State (verified server-side by Firebase Auth + UID)
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
+  const [emailInput, setEmailInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('ub999_adm_last_email') || '';
+    } catch {
+      return '';
+    }
+  });
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToAdminAuth((authed, userEmail) => {
+      setIsAuthenticated(authed);
+      setIsAuthChecking(false);
+      if (authed && userEmail) {
+        try {
+          localStorage.setItem('ub999_adm_last_email', userEmail);
+        } catch {}
+      }
+    });
+    return () => unsubscribe();
+  }, []);
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'overview' | 'deposits' | 'withdrawals' | 'settings'>('overview');
@@ -208,6 +228,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail) {
+      setPinError('অ্যাডমিন ইমেইল দিন');
+      return;
+    }
     if (!pinInput.trim()) {
       setPinError('পাসওয়ার্ড দিন');
       return;
@@ -215,21 +240,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
     setIsLoggingIn(true);
     setPinError('');
     try {
-      const ok = await verifyAdminPassword(pinInput);
-      if (ok) {
-        createAdminSession();
-        setIsAuthenticated(true);
-        setPinInput('');
+      await signInAdminWithEmailPassword(cleanEmail, pinInput);
+      try {
+        localStorage.setItem('ub999_adm_last_email', cleanEmail);
+      } catch {}
+      setIsAuthenticated(true);
+      setPinInput('');
+    } catch (err: any) {
+      const msg = String(err?.code || err?.message || '');
+      if (msg.includes('unauthorized-admin')) {
+        setPinError('এই অ্যাকাউন্টের অ্যাডমিন অনুমতি নেই');
+      } else if (msg.includes('too-many-requests')) {
+        setPinError('অনেকবার ভুল চেষ্টা হয়েছে, কিছুক্ষণ পর চেষ্টা করুন');
+      } else if (msg.includes('network-request-failed')) {
+        setPinError('ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন');
       } else {
-        setPinError('ভুল পাসওয়ার্ড');
+        setPinError('ভুল ইমেইল বা পাসওয়ার্ড');
       }
     } finally {
       setIsLoggingIn(false);
     }
   };
 
-  const handleLogout = () => {
-    clearAdminSession();
+  const handleLogout = async () => {
+    await signOutAdmin();
     setIsAuthenticated(false);
   };
 
@@ -502,7 +536,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
     .filter(w => w.status === 'approved')
     .reduce((sum, w) => sum + (w.amount || 0), 0);
 
-  // If not authenticated, show password lockscreen
+  // Show clean check screen while restoring Firebase session
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-center items-center p-4">
+        <div className="w-10 h-10 border-4 border-amber-500/30 border-t-amber-400 rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  // If not authenticated, show Firebase Admin login screen
   if (!isAuthenticated) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-center items-center p-4">
@@ -519,11 +562,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                ইমেইল
+              </label>
+              <input
+                type="email"
+                autoComplete="email"
+                value={emailInput}
+                onChange={(e) => {
+                  setEmailInput(e.target.value);
+                  if (pinError) setPinError('');
+                }}
+                placeholder="admin@email.com"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl py-3 px-4 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                autoFocus={!emailInput}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 পাসওয়ার্ড
               </label>
               <div>
                 <input
                   type="password"
+                  autoComplete="current-password"
                   maxLength={64}
                   value={pinInput}
                   onChange={(e) => {
@@ -531,7 +593,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
                     if (pinError) setPinError('');
                   }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl py-3 px-4 text-center tracking-widest text-lg font-mono text-amber-400 focus:outline-none focus:border-amber-500"
-                  autoFocus
+                  autoFocus={Boolean(emailInput)}
                 />
               </div>
               {pinError && (

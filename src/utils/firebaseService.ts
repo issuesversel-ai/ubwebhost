@@ -22,8 +22,8 @@ export const ADMIN_RTDB_BASE_URL = 'https://ub999-admin-default-rtdb.firebaseio.
 
 let settingsMutationEpoch = 0;
 
-async function withAdminAuthUrl(url: string): Promise<string> {
-  const token = await getAdminIdToken();
+async function withAdminAuthUrl(url: string, forceRefresh = false): Promise<string> {
+  const token = await getAdminIdToken(forceRefresh);
   if (!token) return url;
   return `${url}${url.includes('?') ? '&' : '?'}auth=${encodeURIComponent(token)}`;
 }
@@ -469,12 +469,21 @@ export async function updateSystemSettings(newSettings: Partial<SystemSettings>)
   };
 
   // 1. Direct Sync to Firebase Realtime Database FIRST (with Admin Auth token if logged in)
-  const targetUrl = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/settings.json`);
-  const res = await fetch(targetUrl, {
+  let targetUrl = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/settings.json`);
+  let res = await fetch(targetUrl, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(settingsWithTime)
   });
+
+  if (res.status === 401) {
+    targetUrl = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/settings.json`, true);
+    res = await fetch(targetUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settingsWithTime)
+    });
+  }
 
   if (!res.ok) {
     let errText = `HTTP ${res.status}`;
