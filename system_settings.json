@@ -1,0 +1,37 @@
+{
+  "bkashNumber": "",
+  "nagadNumber": "",
+  "rocketNumber": "",
+  "bkashNumbers": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "nagadNumbers": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "activeBkashIndex": 0,
+  "activeNagadIndex": 0,
+  "marqueeNotice": "🎉 UB999 অফিশিয়াল প্ল্যাটফর্মে স্বাগতম! প্রথম ডিপোজিটে ১০০% ওয়েলকাম বোনাস!",
+  "winRate": 65,
+  "aviatorNextTarget": 2.85,
+  "aviatorRigMode": "auto",
+  "updatedAt": 0,
+  "firebaseRtdbUrl": "https://ub999-web-signal-default-rtdb.firebaseio.com"
+}
