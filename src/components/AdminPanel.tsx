@@ -7,8 +7,15 @@ import {
   CheckCircle2,
   XCircle,
   ChevronRight,
-  TrendingUp
+  TrendingUp,
+  LogOut
 } from 'lucide-react';
+import {
+  verifyAdminPassword,
+  createAdminSession,
+  hasValidAdminSession,
+  clearAdminSession
+} from '../utils/adminAuth';
 import {
   subscribeToSettings,
   updateSystemSettings,
@@ -39,12 +46,11 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSignalApp }) => {
-  // Authentication State
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return sessionStorage.getItem('ub999_admin_auth') === 'true';
-  });
+  // Authentication State (verified via salted SHA-256 — password never stored in code)
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => hasValidAdminSession());
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'overview' | 'deposits' | 'withdrawals' | 'settings'>('overview');
@@ -78,10 +84,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
   const [withdrawals, setWithdrawals] = useState<WithdrawRecord[]>([]);
   const [users, setUsers] = useState<UserRecord[]>([]);
 
-  const OFFICIAL_DEFAULT_BKASH = ['01349782631', '01318097241', '01357287095'];
-  const OFFICIAL_DEFAULT_NAGAD = ['01768782530', '01349845888', '01349845906', '01349845902', '01347246605'];
-
-  // Local Form States for Numbers
+  // Local Form States for Numbers (starts empty if none saved)
   const [bkashList, setBkashList] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('ub999_bkash_numbers');
@@ -94,12 +97,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
           });
           return list;
         }
-      }
-      const single = localStorage.getItem('ub999_admin_bkash_number') || localStorage.getItem('ub999_bkash_number');
-      if (single && !isDummyNumber(single) && single.trim().length >= 10) {
-        const list = Array(10).fill('');
-        list[0] = single.trim();
-        return list;
       }
     } catch {}
     return Array(10).fill('');
@@ -118,12 +115,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
           return list;
         }
       }
-      const single = localStorage.getItem('ub999_admin_nagad_number') || localStorage.getItem('ub999_nagad_number');
-      if (single && !isDummyNumber(single) && single.trim().length >= 10) {
-        const list = Array(10).fill('');
-        list[0] = single.trim();
-        return list;
-      }
     } catch {}
     return Array(10).fill('');
   });
@@ -131,9 +122,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
   const [activeNagadIdx, setActiveNagadIdx] = useState<number>(0);
   const [numberTab, setNumberTab] = useState<'bkash' | 'nagad'>('bkash');
   const [saveSuccess, setSaveSuccess] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
   const hasLoadedBkashFromCloudRef = useRef(false);
   const hasLoadedNagadFromCloudRef = useRef(false);
   const isEditingNumbersRef = useRef(false);
+  const blurTimerRef = useRef<number | null>(null);
+  const saveLockUntilRef = useRef<number>(0);
 
   // Deposit Approval & Balance Add Modal State
   const [selectedDepositForApproval, setSelectedDepositForApproval] = useState<DepositRecord | null>(null);
@@ -147,8 +142,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
     const unsubSettings = subscribeToSettings((s) => {
       setSettings(s);
 
-      // Safe update for bKash numbers: ONLY update when user is NOT typing
-      if (!isEditingNumbersRef.current) {
+      // Never overwrite user inputs while actively editing or within 8 seconds after saving
+      const canSyncInputs = !isEditingNumbersRef.current && Date.now() > saveLockUntilRef.current;
+
+      if (canSyncInputs) {
         if (s.bkashNumbers && Array.isArray(s.bkashNumbers)) {
           const incomingBkash = Array(10).fill('');
           s.bkashNumbers.forEach((num, idx) => {
@@ -164,13 +161,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
         } else if (hasLoadedBkashFromCloudRef.current) {
           setBkashList(Array(10).fill(''));
         }
-      }
-      if (s.activeBkashIndex !== undefined) {
-        setActiveBkashIdx(s.activeBkashIndex);
-      }
 
-      // Safe update for Nagad numbers: ONLY update when user is NOT typing
-      if (!isEditingNumbersRef.current) {
         if (s.nagadNumbers && Array.isArray(s.nagadNumbers)) {
           const incomingNagad = Array(10).fill('');
           s.nagadNumbers.forEach((num, idx) => {
@@ -186,6 +177,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
         } else if (hasLoadedNagadFromCloudRef.current) {
           setNagadList(Array(10).fill(''));
         }
+      }
+      if (s.activeBkashIndex !== undefined) {
+        setActiveBkashIdx(s.activeBkashIndex);
       }
       if (s.activeNagadIndex !== undefined) {
         setActiveNagadIdx(s.activeNagadIndex);
@@ -206,80 +200,112 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
       unsubDeposits?.();
       unsubWithdrawals?.();
       unsubUsers?.();
+      if (blurTimerRef.current) {
+        window.clearTimeout(blurTimerRef.current);
+      }
     };
   }, [isAuthenticated]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pinInput === 'ZR 6878' || pinInput.trim() === 'ZR 6878') {
-      setIsAuthenticated(true);
-      sessionStorage.setItem('ub999_admin_auth', 'true');
-      setPinError('');
-    } else {
-      setPinError('ভুল পাসওয়ার্ড');
+    if (!pinInput.trim()) {
+      setPinError('পাসওয়ার্ড দিন');
+      return;
+    }
+    setIsLoggingIn(true);
+    setPinError('');
+    try {
+      const ok = await verifyAdminPassword(pinInput);
+      if (ok) {
+        createAdminSession();
+        setIsAuthenticated(true);
+        setPinInput('');
+      } else {
+        setPinError('ভুল পাসওয়ার্ড');
+      }
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
   const handleLogout = () => {
+    clearAdminSession();
     setIsAuthenticated(false);
-    sessionStorage.removeItem('ub999_admin_auth');
+  };
+
+  const startEditingLock = () => {
+    if (blurTimerRef.current) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    isEditingNumbersRef.current = true;
+  };
+
+  const scheduleEditingUnlock = () => {
+    if (blurTimerRef.current) {
+      window.clearTimeout(blurTimerRef.current);
+    }
+    blurTimerRef.current = window.setTimeout(() => {
+      isEditingNumbersRef.current = false;
+      blurTimerRef.current = null;
+    }, 1500);
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (blurTimerRef.current) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    isEditingNumbersRef.current = true;
+    saveLockUntilRef.current = Date.now() + 8000;
+    setIsSavingSettings(true);
+    setSaveError('');
+    setSaveSuccess('');
+
     try {
+      const cleanBkashList = bkashList.map(n => (n || '').trim());
+      const validBkash = cleanBkashList.filter(n => Boolean(n) && n.length >= 10);
+      const activeBkash = validBkash.length > 0 ? validBkash[0] : '';
+
+      const cleanNagadList = nagadList.map(n => (n || '').trim());
+      const validNagad = cleanNagadList.filter(n => Boolean(n) && n.length >= 10);
+      const activeNagad = validNagad.length > 0 ? validNagad[0] : '';
+
+      const now = Date.now();
+      const payload: Partial<SystemSettings> = {
+        bkashNumber: activeBkash,
+        bkashNumbers: cleanBkashList,
+        nagadNumber: activeNagad,
+        nagadNumbers: cleanNagadList,
+        updatedAt: now
+      };
+
+      await updateSystemSettings(payload);
+
+      setBkashList(cleanBkashList);
+      setNagadList(cleanNagadList);
+      hasLoadedBkashFromCloudRef.current = true;
+      hasLoadedNagadFromCloudRef.current = true;
+      isEditingNumbersRef.current = false;
+      saveLockUntilRef.current = Date.now() + 4000;
+
       if (numberTab === 'bkash') {
-        const cleanBkashList = bkashList.map(n => (n || '').trim());
-        const validItems = cleanBkashList.filter(n => Boolean(n) && n.length >= 10);
-        const activeBkash = validItems.length > 0 ? validItems[0] : '';
-        const now = Date.now();
-        const payload: Partial<SystemSettings> = {
-          bkashNumber: activeBkash,
-          bkashNumbers: cleanBkashList,
-          updatedAt: now
-        };
-        // 1. Immediately store in localStorage so site reflects it without delay
-        localStorage.setItem('ub999_bkash_numbers', JSON.stringify(cleanBkashList));
-        localStorage.setItem('ub999_admin_bkash_number', activeBkash);
-        localStorage.setItem('ub999_bkash_number', activeBkash);
-        window.dispatchEvent(new Event('ub999_admin_config_updated'));
-        window.dispatchEvent(new Event('storage'));
-
-        setBkashList(cleanBkashList);
-        hasLoadedBkashFromCloudRef.current = true;
         setSaveSuccess(activeBkash ? 'বিকাশ নম্বর সফলভাবে সেভ হয়েছে!' : 'বিকাশ নম্বর সম্পূর্ণ রিমুভ করা হয়েছে!');
-
-        // 2. Sync to server & cloud (safe)
-        await updateSystemSettings(payload);
       } else {
-        const cleanNagadList = nagadList.map(n => (n || '').trim());
-        const validItems = cleanNagadList.filter(n => Boolean(n) && n.length >= 10);
-        const activeNagad = validItems.length > 0 ? validItems[0] : '';
-        const now = Date.now();
-        const payload: Partial<SystemSettings> = {
-          nagadNumber: activeNagad,
-          nagadNumbers: cleanNagadList,
-          updatedAt: now
-        };
-        // 1. Immediately store in localStorage
-        localStorage.setItem('ub999_nagad_numbers', JSON.stringify(cleanNagadList));
-        localStorage.setItem('ub999_admin_nagad_number', activeNagad);
-        localStorage.setItem('ub999_nagad_number', activeNagad);
-        window.dispatchEvent(new Event('ub999_admin_config_updated'));
-        window.dispatchEvent(new Event('storage'));
-
-        setNagadList(cleanNagadList);
-        hasLoadedNagadFromCloudRef.current = true;
         setSaveSuccess(activeNagad ? 'নগদ নম্বর সফলভাবে সেভ হয়েছে!' : 'নগদ নম্বর সম্পূর্ণ রিমুভ করা হয়েছে!');
-
-        // 2. Sync to server & cloud (safe)
-        await updateSystemSettings(payload);
       }
-      setTimeout(() => setSaveSuccess(''), 3000);
-    } catch (err) {
-      console.warn('Notice while saving settings:', err);
-      setSaveSuccess('নম্বর সেভ হয়েছে!');
-      setTimeout(() => setSaveSuccess(''), 3000);
+      setTimeout(() => setSaveSuccess(''), 3500);
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSaveError(
+        msg.toLowerCase().includes('permission') || msg.includes('401')
+          ? 'সেভ ব্যর্থ হয়েছে: Firebase Rules অনুমতি দেয়নি (আপনার অ্যাডমিন একাউন্ট ও Rules চেক করুন)।'
+          : 'ইন্টারনেট বা ডাটাবেজ সংযোগে সমস্যা হয়েছে, নম্বর সেভ হয়নি। আবার চেষ্টা করুন।'
+      );
+      isEditingNumbersRef.current = false;
+    } finally {
+      setIsSavingSettings(false);
     }
   };
 
@@ -476,7 +502,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
     .filter(w => w.status === 'approved')
     .reduce((sum, w) => sum + (w.amount || 0), 0);
 
-  // If not authenticated, show PIN login lockscreen
+  // If not authenticated, show password lockscreen
   if (!isAuthenticated) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-center items-center p-4">
@@ -498,7 +524,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
               <div>
                 <input
                   type="password"
-                  maxLength={32}
+                  maxLength={64}
                   value={pinInput}
                   onChange={(e) => {
                     setPinInput(e.target.value);
@@ -509,17 +535,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
                 />
               </div>
               {pinError && (
-                <p className="text-rose-400 text-[11px] mt-1 text-left font-medium pl-1">
-                  ভুল পাসওয়ার্ড
+                <p className="text-rose-400 text-[11px] mt-1.5 text-left font-medium pl-1">
+                  {pinError}
                 </p>
               )}
             </div>
 
             <button
               type="submit"
-              className="w-full py-3 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-bold rounded-xl transition duration-200 shadow-md shadow-amber-500/20 flex items-center justify-center cursor-pointer"
+              disabled={isLoggingIn}
+              className="w-full py-3 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-50 text-slate-950 font-bold rounded-xl transition duration-200 shadow-md shadow-amber-500/20 flex items-center justify-center cursor-pointer"
             >
-              লগইন
+              {isLoggingIn ? 'যাচাই হচ্ছে...' : 'লগইন'}
             </button>
           </form>
         </div>
@@ -531,13 +558,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans pb-16">
       {/* Top Header */}
       <header className="bg-slate-900 border-b border-slate-800 sticky top-0 z-40 px-4 py-3">
-        <div className="max-w-6xl mx-auto flex items-center gap-3">
-          <div className="w-9 h-9 bg-amber-500 rounded-xl flex items-center justify-center text-slate-950 font-black shadow-md shadow-amber-500/20 shrink-0">
-            <ShieldCheck className="w-5 h-5" />
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 bg-amber-500 rounded-xl flex items-center justify-center text-slate-950 font-black shadow-md shadow-amber-500/20 shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <h1 className="font-black text-amber-400 tracking-wider text-base sm:text-lg whitespace-nowrap">
+              ADMIN PANEL
+            </h1>
           </div>
-          <h1 className="font-black text-amber-400 tracking-wider text-base sm:text-lg whitespace-nowrap">
-            ADMIN PANEL
-          </h1>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700 hover:border-rose-500/30 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            লগআউট
+          </button>
         </div>
       </header>
 
@@ -916,8 +953,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
 
             {saveSuccess && (
               <div className="bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
                 {saveSuccess}
+              </div>
+            )}
+
+            {saveError && (
+              <div className="bg-rose-500/20 border border-rose-500/40 text-rose-300 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2">
+                <XCircle className="w-4 h-4 shrink-0" />
+                {saveError}
               </div>
             )}
 
@@ -964,20 +1008,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
                         type="text"
                         placeholder={`বিকাশ নম্বর ${idx + 1}`}
                         value={num}
-                        onFocus={() => {
-                          isEditingNumbersRef.current = true;
-                        }}
+                        onFocus={startEditingLock}
                         onChange={(e) => {
-                          isEditingNumbersRef.current = true;
+                          startEditingLock();
                           const updated = [...bkashList];
                           updated[idx] = e.target.value;
                           setBkashList(updated);
                         }}
-                        onBlur={() => {
-                          setTimeout(() => {
-                            isEditingNumbersRef.current = false;
-                          }, 1500);
-                        }}
+                        onBlur={scheduleEditingUnlock}
                         className="flex-1 bg-slate-900 border border-slate-700 rounded-lg py-2.5 px-3 text-xs sm:text-sm font-mono text-white focus:outline-none focus:border-pink-500"
                       />
                     </div>
@@ -1001,20 +1039,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
                         type="text"
                         placeholder={`নগদ নম্বর ${idx + 1}`}
                         value={num}
-                        onFocus={() => {
-                          isEditingNumbersRef.current = true;
-                        }}
+                        onFocus={startEditingLock}
                         onChange={(e) => {
-                          isEditingNumbersRef.current = true;
+                          startEditingLock();
                           const updated = [...nagadList];
                           updated[idx] = e.target.value;
                           setNagadList(updated);
                         }}
-                        onBlur={() => {
-                          setTimeout(() => {
-                            isEditingNumbersRef.current = false;
-                          }, 1500);
-                        }}
+                        onBlur={scheduleEditingUnlock}
                         className="flex-1 bg-slate-900 border border-slate-700 rounded-lg py-2.5 px-3 text-xs sm:text-sm font-mono text-white focus:outline-none focus:border-orange-500"
                       />
                     </div>
@@ -1025,10 +1057,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
               {/* Main Save Button at Bottom */}
               <button
                 type="submit"
-                className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black rounded-xl text-sm transition shadow-lg shadow-amber-500/20 cursor-pointer mt-4 flex items-center justify-center gap-1.5"
+                disabled={isSavingSettings}
+                className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-60 text-slate-950 font-black rounded-xl text-sm transition shadow-lg shadow-amber-500/20 cursor-pointer mt-4 flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                {numberTab === 'bkash' ? 'বিকাশ নম্বর সেভ করুন' : 'নগদ নম্বর সেভ করুন'}
+                {isSavingSettings
+                  ? 'সেভ হচ্ছে...'
+                  : numberTab === 'bkash'
+                  ? 'বিকাশ নম্বর সেভ করুন'
+                  : 'নগদ নম্বর সেভ করুন'}
               </button>
             </form>
           </div>

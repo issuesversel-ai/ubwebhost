@@ -660,68 +660,35 @@ export default function App() {
     };
 
     const unsub = subscribeToSettings((settings) => {
-      if (settings.bkashNumber && !isDummy(settings.bkashNumber)) {
-        localStorage.setItem('ub999_admin_bkash_number', settings.bkashNumber);
-        localStorage.setItem('ub999_bkash_number', settings.bkashNumber);
-      }
-      if (settings.nagadNumber && !isDummy(settings.nagadNumber)) {
-        localStorage.setItem('ub999_admin_nagad_number', settings.nagadNumber);
-        localStorage.setItem('ub999_nagad_number', settings.nagadNumber);
-      }
-      if (settings.bkashNumbers && Array.isArray(settings.bkashNumbers)) {
-        const cleanBk = settings.bkashNumbers.filter(n => n && !isDummy(n));
-        if (cleanBk.length > 0) {
-          localStorage.setItem('ub999_bkash_numbers', JSON.stringify(settings.bkashNumbers));
-        }
-      }
-      if (settings.nagadNumbers && Array.isArray(settings.nagadNumbers)) {
-        const cleanNg = settings.nagadNumbers.filter(n => n && !isDummy(n));
-        if (cleanNg.length > 0) {
-          localStorage.setItem('ub999_nagad_numbers', JSON.stringify(settings.nagadNumbers));
-        }
-      }
+      const cleanBk = Array.isArray(settings.bkashNumbers)
+        ? settings.bkashNumbers.map((n) => (n && !isDummy(n) ? n.trim() : ''))
+        : [];
+      const activeBk =
+        settings.bkashNumber && !isDummy(settings.bkashNumber)
+          ? settings.bkashNumber.trim()
+          : cleanBk.find((n) => Boolean(n)) || '';
+
+      localStorage.setItem('ub999_admin_bkash_number', activeBk);
+      localStorage.setItem('ub999_bkash_number', activeBk);
+      localStorage.setItem('ub999_bkash_numbers', JSON.stringify(cleanBk));
+
+      const cleanNg = Array.isArray(settings.nagadNumbers)
+        ? settings.nagadNumbers.map((n) => (n && !isDummy(n) ? n.trim() : ''))
+        : [];
+      const activeNg =
+        settings.nagadNumber && !isDummy(settings.nagadNumber)
+          ? settings.nagadNumber.trim()
+          : cleanNg.find((n) => Boolean(n)) || '';
+
+      localStorage.setItem('ub999_admin_nagad_number', activeNg);
+      localStorage.setItem('ub999_nagad_number', activeNg);
+      localStorage.setItem('ub999_nagad_numbers', JSON.stringify(cleanNg));
+
       if (settings.marqueeNotice) {
         localStorage.setItem('ub999_marquee_text', settings.marqueeNotice);
       }
     });
     return () => unsub?.();
-  }, []);
-
-  // If the browser already has numbers in local storage from a prior session, auto-sync to server
-  // Seed official numbers into local storage and database
-  // Safe initial seed: ONLY seed if local storage is completely empty (first run), NEVER overwrite existing admin numbers!
-  useEffect(() => {
-    const OFFICIAL_BKASH_NUMBERS = [
-      '01349782631',
-      '01318097241',
-      '01357287095'
-    ];
-    const OFFICIAL_NAGAD_NUMBERS = [
-      '01768782530',
-      '01349845888',
-      '01349845906',
-      '01349845902',
-      '01347246605'
-    ];
-
-    try {
-      const existingBk = localStorage.getItem('ub999_bkash_numbers');
-      const existingNg = localStorage.getItem('ub999_nagad_numbers');
-      const hasBk = existingBk && JSON.parse(existingBk).some((n: string) => n && n.trim().length >= 10);
-      const hasNg = existingNg && JSON.parse(existingNg).some((n: string) => n && n.trim().length >= 10);
-
-      // Only seed default numbers if NO numbers exist at all
-      if (!hasBk) {
-        localStorage.setItem('ub999_bkash_numbers', JSON.stringify(OFFICIAL_BKASH_NUMBERS));
-        localStorage.setItem('ub999_admin_bkash_number', OFFICIAL_BKASH_NUMBERS[0]);
-        localStorage.setItem('ub999_bkash_number', OFFICIAL_BKASH_NUMBERS[0]);
-      }
-      if (!hasNg) {
-        localStorage.setItem('ub999_nagad_numbers', JSON.stringify(OFFICIAL_NAGAD_NUMBERS));
-        localStorage.setItem('ub999_admin_nagad_number', OFFICIAL_NAGAD_NUMBERS[0]);
-        localStorage.setItem('ub999_nagad_number', OFFICIAL_NAGAD_NUMBERS[0]);
-      }
-    } catch {}
   }, []);
 
   // If in 'admin' view: render AdminPanel

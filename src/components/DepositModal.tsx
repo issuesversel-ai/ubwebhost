@@ -51,20 +51,7 @@ export const DepositModal: React.FC<DepositModalProps> = ({
   const [showTrxGuideModal, setShowTrxGuideModal] = useState<boolean>(false);
   const [timeLeft, setTimeLeft] = useState<number>(300); // 05:00 countdown timer
   
-  // Official Deposit Numbers as configured
-  const OFFICIAL_BKASH_NUMBERS = [
-    '01349782631',
-    '01318097241',
-    '01357287095'
-  ];
-
-  const OFFICIAL_NAGAD_NUMBERS = [
-    '01768782530',
-    '01349845888',
-    '01349845906',
-    '01349845902',
-    '01347246605'
-  ];
+  // Payment numbers come strictly from Admin Panel / Firebase RTDB (empty if none configured)
 
   // Live numbers dynamically updated strictly from Admin Panel
   const [bkashPool, setBkashPool] = useState<string[]>(() => {
@@ -162,8 +149,8 @@ export const DepositModal: React.FC<DepositModalProps> = ({
       }
       const seedVal = Math.abs(hash);
 
-      setBkashIndex(seedVal % safeBkashPool.length);
-      setNagadIndex((seedVal + 3) % safeNagadPool.length);
+      setBkashIndex(safeBkashPool.length > 0 ? seedVal % safeBkashPool.length : 0);
+      setNagadIndex(safeNagadPool.length > 0 ? (seedVal + 3) % safeNagadPool.length : 0);
     }
   }, [isOpen, userPhone, safeBkashPool.length, safeNagadPool.length]);
 
@@ -175,9 +162,9 @@ export const DepositModal: React.FC<DepositModalProps> = ({
           if (prev <= 1) {
             // Time expired: rotate to next available official number
             if (selectedMethod.includes('nagad')) {
-              setNagadIndex((cur) => (cur + 1) % safeNagadPool.length);
+              setNagadIndex((cur) => (safeNagadPool.length > 0 ? (cur + 1) % safeNagadPool.length : 0));
             } else {
-              setBkashIndex((cur) => (cur + 1) % safeBkashPool.length);
+              setBkashIndex((cur) => (safeBkashPool.length > 0 ? (cur + 1) % safeBkashPool.length : 0));
             }
             return 300; // Reset timer for next number
           }
@@ -194,9 +181,9 @@ export const DepositModal: React.FC<DepositModalProps> = ({
   useEffect(() => {
     if (prevCategoryRef.current !== currentCategory) {
       if (currentCategory === 'bkash') {
-        setBkashIndex((cur) => (cur + 1) % safeBkashPool.length);
+        setBkashIndex((cur) => (safeBkashPool.length > 0 ? (cur + 1) % safeBkashPool.length : 0));
       } else if (currentCategory === 'nagad') {
-        setNagadIndex((cur) => (cur + 1) % safeNagadPool.length);
+        setNagadIndex((cur) => (safeNagadPool.length > 0 ? (cur + 1) % safeNagadPool.length : 0));
       }
       prevCategoryRef.current = currentCategory;
     }
@@ -231,6 +218,10 @@ export const DepositModal: React.FC<DepositModalProps> = ({
 
   const handleSubmitTrx = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeAgentNum) {
+      alert(lang === 'bn' ? 'এই মুহূর্তে কোনো পেমেন্ট নম্বর সক্রিয় নেই। অনুগ্রহ করে পরে চেষ্টা করুন।' : 'No active deposit number available right now.');
+      return;
+    }
     const cleanTrx = trxId.trim();
     if (!cleanTrx) {
       alert(lang === 'bn' ? 'দয়া করে ৮-১০ সংখ্যার Transaction ID (TrxID) লিখুন।' : 'Please enter Transaction ID.');
@@ -504,12 +495,13 @@ export const DepositModal: React.FC<DepositModalProps> = ({
                 <input
                   type="text"
                   required
+                  disabled={!activeAgentNum}
                   value={trxId}
                   onChange={(e) => setTrxId(e.target.value.toUpperCase())}
-                  placeholder="TrxID প্রয়োজন!"
+                  placeholder={activeAgentNum ? 'TrxID প্রয়োজন!' : 'কোনো নম্বর সক্রিয় নেই'}
                   className={`w-full px-4 py-3.5 rounded-xl border-2 border-slate-300 ${
                     selectedMethod.includes('nagad') ? 'focus:border-[#f7941d]' : 'focus:border-[#e2136e]'
-                  } outline-none font-mono text-sm uppercase font-black text-slate-950 bg-white placeholder-slate-500 shadow-xs`}
+                  } outline-none font-mono text-sm uppercase font-black text-slate-950 bg-white placeholder-slate-500 shadow-xs disabled:bg-slate-100 disabled:cursor-not-allowed`}
                 />
               </div>
 
@@ -517,11 +509,13 @@ export const DepositModal: React.FC<DepositModalProps> = ({
               <div className="pt-2">
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className={`w-full py-3.5 rounded-xl border-2 font-black text-sm tracking-wide transition-all duration-200 cursor-pointer flex items-center justify-center gap-2 ${
-                    trxId.trim().length >= 8
-                      ? 'bg-[#e52835] hover:bg-[#c91c29] border-[#e52835] text-white shadow-md active:scale-98'
-                      : 'bg-white border-slate-300 hover:bg-slate-50 text-slate-950 shadow-sm'
+                  disabled={!activeAgentNum || isSubmitting}
+                  className={`w-full py-3.5 rounded-xl border-2 font-black text-sm tracking-wide transition-all duration-200 flex items-center justify-center gap-2 ${
+                    !activeAgentNum
+                      ? 'bg-slate-200 border-slate-300 text-slate-500 cursor-not-allowed'
+                      : trxId.trim().length >= 8
+                      ? 'bg-[#e52835] hover:bg-[#c91c29] border-[#e52835] text-white shadow-md active:scale-98 cursor-pointer'
+                      : 'bg-white border-slate-300 hover:bg-slate-50 text-slate-950 shadow-sm cursor-pointer'
                   }`}
                 >
                   {isSubmitting ? (
@@ -530,7 +524,7 @@ export const DepositModal: React.FC<DepositModalProps> = ({
                       <span>যাচাই করা হচ্ছে...</span>
                     </>
                   ) : (
-                    <span>নিশ্চিত করুন</span>
+                    <span>{activeAgentNum ? 'নিশ্চিত করুন' : 'নম্বর যুক্ত নেই'}</span>
                   )}
                 </button>
               </div>
@@ -814,24 +808,36 @@ export const DepositModal: React.FC<DepositModalProps> = ({
                 </div>
 
                 {/* Big Red Next Button right below Actual Payment Amount */}
-                <div className="pt-2">
+                <div className="pt-2 space-y-2">
+                  {!activeAgentNum && (
+                    <div className="text-center text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                      এই মুহূর্তে {selectedMethod.includes('nagad') ? 'নগদ' : 'বিকাশ'} ডিপোজিট নম্বর যুক্ত নেই।
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
+                      if (!activeAgentNum) return;
                       if (finalAmount < 300) {
                         alert('সর্বনিম্ন ডিপোজিট এমাউন্ট ৩০০ টাকা। (৩০০ - ১৫,০০০ টাকা)');
                         return;
                       }
                       setCurrentStep('payment_details');
                     }}
-                    disabled={finalAmount < 300}
+                    disabled={finalAmount < 300 || !activeAgentNum}
                     className={`w-full py-3.5 rounded-xl font-black text-sm tracking-wide transition-all shadow-md flex items-center justify-center gap-2 ${
-                      finalAmount < 300
+                      finalAmount < 300 || !activeAgentNum
                         ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
                         : 'bg-[#e52835] hover:bg-[#c91c29] active:scale-98 text-white cursor-pointer'
                     }`}
                   >
-                    <span>{finalAmount < 300 ? 'সর্বনিম্ন ৩০০ টাকা ডিপোজিট' : 'Next'}</span>
+                    <span>
+                      {!activeAgentNum
+                        ? 'কোনো ডিপোজিট নম্বর সক্রিয় নেই'
+                        : finalAmount < 300
+                        ? 'সর্বনিম্ন ৩০০ টাকা ডিপোজিট'
+                        : 'Next'}
+                    </span>
                   </button>
                 </div>
               </div>

@@ -13,10 +13,20 @@ import {
   disableNetwork
 } from 'firebase/firestore';
 
+import { getAdminIdToken } from './adminAuth';
+
 export let isFirestoreQuotaExhausted = true;
 
 // Dedicated Firebase Realtime Database for Admin Panel & Website System Connection
 export const ADMIN_RTDB_BASE_URL = 'https://ub999-admin-default-rtdb.firebaseio.com';
+
+let settingsMutationEpoch = 0;
+
+async function withAdminAuthUrl(url: string): Promise<string> {
+  const token = await getAdminIdToken();
+  if (!token) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}auth=${encodeURIComponent(token)}`;
+}
 
 // Immediately disable Firestore network to prevent overloaded retries and backoff delay errors
 try {
@@ -125,28 +135,18 @@ export interface LiveSignalData {
 }
 
 const DEFAULT_SETTINGS: SystemSettings = {
-  bkashNumber: '01349782631',
-  nagadNumber: '01768782530',
+  bkashNumber: '',
+  nagadNumber: '',
   rocketNumber: '',
-  bkashNumbers: [
-    '01349782631',
-    '01318097241',
-    '01357287095'
-  ],
-  nagadNumbers: [
-    '01768782530',
-    '01349845888',
-    '01349845906',
-    '01349845902',
-    '01347246605'
-  ],
+  bkashNumbers: Array(10).fill(''),
+  nagadNumbers: Array(10).fill(''),
   activeBkashIndex: 0,
   activeNagadIndex: 0,
   marqueeNotice: '🎉 UB999 অফিশিয়াল প্ল্যাটফর্মে স্বাগতম! প্রথম ডিপোজিটে ১০০% ওয়েলকাম বোনাস!',
   winRate: 65,
   aviatorNextTarget: 2.85,
   aviatorRigMode: 'auto',
-  updatedAt: 1791961001287
+  updatedAt: 0
 };
 
 const DEFAULT_SIGNALS: LiveSignalData = {
@@ -198,24 +198,55 @@ export const isDummyNumber = (str?: string) => {
   return clean === '01700000000' || clean === '01800000000' || clean === '01900000000' || clean === '01700006560';
 };
 
-// Helper to get local settings safely
+// Helper to get local settings safely (never resurrects old/hardcoded numbers when empty)
 export function getLocalSettings(): SystemSettings {
   try {
     const raw = localStorage.getItem('ub999_system_settings');
-    let settings = raw ? JSON.parse(raw) : { ...DEFAULT_SETTINGS };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const bkList = Array(10).fill('');
+      if (Array.isArray(parsed.bkashNumbers)) {
+        for (let i = 0; i < 10; i++) {
+          const v = parsed.bkashNumbers[i];
+          bkList[i] = v && typeof v === 'string' && !isDummyNumber(v) ? v.trim() : '';
+        }
+      }
+      const ngList = Array(10).fill('');
+      if (Array.isArray(parsed.nagadNumbers)) {
+        for (let i = 0; i < 10; i++) {
+          const v = parsed.nagadNumbers[i];
+          ngList[i] = v && typeof v === 'string' && !isDummyNumber(v) ? v.trim() : '';
+        }
+      }
+      const bkSingle =
+        parsed.bkashNumber && !isDummyNumber(parsed.bkashNumber)
+          ? String(parsed.bkashNumber).trim()
+          : bkList.find((n) => Boolean(n)) || '';
+      const ngSingle =
+        parsed.nagadNumber && !isDummyNumber(parsed.nagadNumber)
+          ? String(parsed.nagadNumber).trim()
+          : ngList.find((n) => Boolean(n)) || '';
 
-    const bkashNumber = localStorage.getItem('ub999_admin_bkash_number') || localStorage.getItem('ub999_bkash_number');
-    if (bkashNumber && !isDummyNumber(bkashNumber)) settings.bkashNumber = bkashNumber;
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        bkashNumber: bkSingle,
+        nagadNumber: ngSingle,
+        bkashNumbers: bkList,
+        nagadNumbers: ngList
+      };
+    }
 
-    const nagadNumber = localStorage.getItem('ub999_admin_nagad_number') || localStorage.getItem('ub999_nagad_number');
-    if (nagadNumber && !isDummyNumber(nagadNumber)) settings.nagadNumber = nagadNumber;
-
+    const settings: SystemSettings = { ...DEFAULT_SETTINGS };
     const rawBkashList = localStorage.getItem('ub999_bkash_numbers');
     if (rawBkashList) {
       try {
         const arr = JSON.parse(rawBkashList);
-        if (Array.isArray(arr) && arr.some(n => n && !isDummyNumber(n))) {
-          settings.bkashNumbers = arr;
+        if (Array.isArray(arr)) {
+          settings.bkashNumbers = Array.from({ length: 10 }, (_, i) =>
+            arr[i] && typeof arr[i] === 'string' && !isDummyNumber(arr[i]) ? arr[i].trim() : ''
+          );
+          settings.bkashNumber = settings.bkashNumbers.find((n) => Boolean(n)) || '';
         }
       } catch {}
     }
@@ -224,20 +255,66 @@ export function getLocalSettings(): SystemSettings {
     if (rawNagadList) {
       try {
         const arr = JSON.parse(rawNagadList);
-        if (Array.isArray(arr) && arr.some(n => n && !isDummyNumber(n))) {
-          settings.nagadNumbers = arr;
+        if (Array.isArray(arr)) {
+          settings.nagadNumbers = Array.from({ length: 10 }, (_, i) =>
+            arr[i] && typeof arr[i] === 'string' && !isDummyNumber(arr[i]) ? arr[i].trim() : ''
+          );
+          settings.nagadNumber = settings.nagadNumbers.find((n) => Boolean(n)) || '';
         }
       } catch {}
     }
 
-    return { ...DEFAULT_SETTINGS, ...settings };
+    return settings;
   } catch {
-    return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS };
   }
 }
 
+function writeSettingsToLocalStorage(settings: SystemSettings) {
+  try {
+    const bkList = Array.from({ length: 10 }, (_, i) =>
+      settings.bkashNumbers?.[i] && !isDummyNumber(settings.bkashNumbers[i])
+        ? settings.bkashNumbers[i].trim()
+        : ''
+    );
+    const ngList = Array.from({ length: 10 }, (_, i) =>
+      settings.nagadNumbers?.[i] && !isDummyNumber(settings.nagadNumbers[i])
+        ? settings.nagadNumbers[i].trim()
+        : ''
+    );
+    const activeBkash =
+      settings.bkashNumber && !isDummyNumber(settings.bkashNumber)
+        ? settings.bkashNumber.trim()
+        : bkList.find((n) => Boolean(n)) || '';
+    const activeNagad =
+      settings.nagadNumber && !isDummyNumber(settings.nagadNumber)
+        ? settings.nagadNumber.trim()
+        : ngList.find((n) => Boolean(n)) || '';
+
+    const normalized: SystemSettings = {
+      ...DEFAULT_SETTINGS,
+      ...settings,
+      bkashNumber: activeBkash,
+      nagadNumber: activeNagad,
+      bkashNumbers: bkList,
+      nagadNumbers: ngList
+    };
+
+    localStorage.setItem('ub999_system_settings', JSON.stringify(normalized));
+    localStorage.setItem('ub999_admin_bkash_number', activeBkash);
+    localStorage.setItem('ub999_bkash_number', activeBkash);
+    localStorage.setItem('ub999_admin_nagad_number', activeNagad);
+    localStorage.setItem('ub999_nagad_number', activeNagad);
+    localStorage.setItem('ub999_bkash_numbers', JSON.stringify(bkList));
+    localStorage.setItem('ub999_nagad_numbers', JSON.stringify(ngList));
+    if (normalized.marqueeNotice) {
+      localStorage.setItem('ub999_marquee_text', normalized.marqueeNotice);
+    }
+  } catch {}
+}
+
 // =========================================================================
-// SYSTEM SETTINGS (Authoritative Server Sync + Cloud Sync + Anti-Conflict)
+// SYSTEM SETTINGS (Authoritative Cloud Sync + Anti-Revert Race Protection)
 // =========================================================================
 
 export function subscribeToSettings(callback: (settings: SystemSettings) => void) {
@@ -246,19 +323,25 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
 
   // 2. Fetch authoritative settings from Firebase Realtime Database
   const fetchFromRTDB = async () => {
+    const startEpoch = settingsMutationEpoch;
     try {
-      const res = await fetch(`${ADMIN_RTDB_BASE_URL}/settings.json?t=${Date.now()}`);
+      const res = await fetch(`${ADMIN_RTDB_BASE_URL}/settings.json?t=${Date.now()}`, {
+        cache: 'no-store'
+      });
       if (res.ok) {
-        const cloudData = await res.json();
-        const local = getLocalSettings();
+        // Discard stale response if an admin save started while this fetch was in-flight
+        if (startEpoch !== settingsMutationEpoch) return;
 
-        // If newly created and null, seed with local settings immediately
+        const cloudData = await res.json();
+
+        // If RTDB settings node is empty/null, keep UI empty (never auto-write default numbers)
         if (cloudData === null) {
-          fetch(`${ADMIN_RTDB_BASE_URL}/settings.json`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(local)
-          }).catch(() => {});
+          const emptySettings: SystemSettings = {
+            ...DEFAULT_SETTINGS,
+            updatedAt: Date.now()
+          };
+          writeSettingsToLocalStorage(emptySettings);
+          callback(emptySettings);
           return;
         }
 
@@ -267,25 +350,43 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
           if (Array.isArray(cloudData.bkashNumbers)) {
             for (let i = 0; i < 10; i++) {
               const sNum = cloudData.bkashNumbers[i];
-              mergedBkashList[i] = (sNum && typeof sNum === 'string') ? sNum.trim() : '';
+              mergedBkashList[i] =
+                sNum && typeof sNum === 'string' && !isDummyNumber(sNum) ? sNum.trim() : '';
             }
+          } else if (
+            cloudData.bkashNumber &&
+            typeof cloudData.bkashNumber === 'string' &&
+            !isDummyNumber(cloudData.bkashNumber)
+          ) {
+            mergedBkashList[0] = cloudData.bkashNumber.trim();
           }
 
           const mergedNagadList = Array(10).fill('');
           if (Array.isArray(cloudData.nagadNumbers)) {
             for (let i = 0; i < 10; i++) {
               const sNum = cloudData.nagadNumbers[i];
-              mergedNagadList[i] = (sNum && typeof sNum === 'string') ? sNum.trim() : '';
+              mergedNagadList[i] =
+                sNum && typeof sNum === 'string' && !isDummyNumber(sNum) ? sNum.trim() : '';
             }
+          } else if (
+            cloudData.nagadNumber &&
+            typeof cloudData.nagadNumber === 'string' &&
+            !isDummyNumber(cloudData.nagadNumber)
+          ) {
+            mergedNagadList[0] = cloudData.nagadNumber.trim();
           }
 
-          const activeBkash = (cloudData.bkashNumber && !isDummyNumber(cloudData.bkashNumber))
-            ? cloudData.bkashNumber
-            : mergedBkashList.find(n => Boolean(n) && !isDummyNumber(n)) || '';
+          const activeBkash =
+            mergedBkashList.find((n) => Boolean(n)) ||
+            (cloudData.bkashNumber && !isDummyNumber(cloudData.bkashNumber)
+              ? String(cloudData.bkashNumber).trim()
+              : '');
 
-          const activeNagad = (cloudData.nagadNumber && !isDummyNumber(cloudData.nagadNumber))
-            ? cloudData.nagadNumber
-            : mergedNagadList.find(n => Boolean(n) && !isDummyNumber(n)) || '';
+          const activeNagad =
+            mergedNagadList.find((n) => Boolean(n)) ||
+            (cloudData.nagadNumber && !isDummyNumber(cloudData.nagadNumber)
+              ? String(cloudData.nagadNumber).trim()
+              : '');
 
           const merged: SystemSettings = {
             ...DEFAULT_SETTINGS,
@@ -294,25 +395,18 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
             nagadNumber: activeNagad,
             bkashNumbers: mergedBkashList,
             nagadNumbers: mergedNagadList,
-            updatedAt: Math.max(cloudData.updatedAt || 0, Date.now())
+            updatedAt: cloudData.updatedAt || Date.now()
           };
 
-          try {
-            localStorage.setItem('ub999_system_settings', JSON.stringify(merged));
-            localStorage.setItem('ub999_admin_bkash_number', activeBkash);
-            localStorage.setItem('ub999_bkash_number', activeBkash);
-            localStorage.setItem('ub999_admin_nagad_number', activeNagad);
-            localStorage.setItem('ub999_nagad_number', activeNagad);
-            localStorage.setItem('ub999_bkash_numbers', JSON.stringify(mergedBkashList));
-            localStorage.setItem('ub999_nagad_numbers', JSON.stringify(mergedNagadList));
-          } catch {}
-
+          writeSettingsToLocalStorage(merged);
           callback(merged);
+          return;
         }
       }
     } catch {}
 
-    // Fallback: local dev API if running with server
+    // Offline fallback ONLY if RTDB request failed completely
+    if (startEpoch !== settingsMutationEpoch) return;
     try {
       const apiRes = await fetch('/api/settings');
       if (apiRes.ok) {
@@ -342,49 +436,61 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
 }
 
 export async function updateSystemSettings(newSettings: Partial<SystemSettings>) {
+  settingsMutationEpoch += 1;
   const now = newSettings.updatedAt || Date.now();
+  const current = getLocalSettings();
+
+  const nextBkashList = Array.from({ length: 10 }, (_, i) => {
+    const val = (newSettings.bkashNumbers ?? current.bkashNumbers)?.[i];
+    return val && typeof val === 'string' ? val.trim() : '';
+  });
+  const nextNagadList = Array.from({ length: 10 }, (_, i) => {
+    const val = (newSettings.nagadNumbers ?? current.nagadNumbers)?.[i];
+    return val && typeof val === 'string' ? val.trim() : '';
+  });
+
+  const activeBkash =
+    newSettings.bkashNumber !== undefined
+      ? newSettings.bkashNumber.trim()
+      : nextBkashList.find((n) => Boolean(n) && n.length >= 10) || '';
+  const activeNagad =
+    newSettings.nagadNumber !== undefined
+      ? newSettings.nagadNumber.trim()
+      : nextNagadList.find((n) => Boolean(n) && n.length >= 10) || '';
+
   const settingsWithTime: SystemSettings = {
-    ...getLocalSettings(),
+    ...current,
     ...newSettings,
+    bkashNumber: activeBkash,
+    nagadNumber: activeNagad,
+    bkashNumbers: nextBkashList,
+    nagadNumbers: nextNagadList,
     updatedAt: now
   };
 
-  // 1. Immediately write to localStorage so current tab & same-device tabs update instantly
-  try {
-    localStorage.setItem('ub999_system_settings', JSON.stringify(settingsWithTime));
+  // 1. Direct Sync to Firebase Realtime Database FIRST (with Admin Auth token if logged in)
+  const targetUrl = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/settings.json`);
+  const res = await fetch(targetUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settingsWithTime)
+  });
 
-    if (settingsWithTime.bkashNumber) {
-      localStorage.setItem('ub999_admin_bkash_number', settingsWithTime.bkashNumber);
-      localStorage.setItem('ub999_bkash_number', settingsWithTime.bkashNumber);
-    }
-    if (settingsWithTime.nagadNumber) {
-      localStorage.setItem('ub999_admin_nagad_number', settingsWithTime.nagadNumber);
-      localStorage.setItem('ub999_nagad_number', settingsWithTime.nagadNumber);
-    }
-    if (settingsWithTime.bkashNumbers && Array.isArray(settingsWithTime.bkashNumbers)) {
-      localStorage.setItem('ub999_bkash_numbers', JSON.stringify(settingsWithTime.bkashNumbers));
-    }
-    if (settingsWithTime.nagadNumbers && Array.isArray(settingsWithTime.nagadNumbers)) {
-      localStorage.setItem('ub999_nagad_numbers', JSON.stringify(settingsWithTime.nagadNumbers));
-    }
-    window.dispatchEvent(new Event('ub999_admin_config_updated'));
-    window.dispatchEvent(new Event('storage'));
-  } catch (localErr) {
-    console.error('Local save error:', localErr);
+  if (!res.ok) {
+    let errText = `HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error) errText = String(errJson.error);
+    } catch {}
+    throw new Error(errText);
   }
 
-  // 2. Direct Sync to user's Firebase Realtime Database
-  try {
-    await fetch(`${ADMIN_RTDB_BASE_URL}/settings.json`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settingsWithTime)
-    });
-  } catch (cloudErr) {
-    console.warn('Firebase RTDB settings sync notice:', cloudErr);
-  }
+  // 2. Persist locally & broadcast update only after Cloud save succeeded
+  writeSettingsToLocalStorage(settingsWithTime);
+  window.dispatchEvent(new Event('ub999_admin_config_updated'));
+  window.dispatchEvent(new Event('storage'));
 
-  // 3. Dev server sync
+  // 3. Dev server sync (best effort)
   try {
     await fetch('/api/settings', {
       method: 'POST',
@@ -778,7 +884,8 @@ export async function updateDepositStatus(depositId: string, status: 'approved' 
 
   // 2. Direct Sync to user's Firebase Realtime Database
   try {
-    await fetch(`${ADMIN_RTDB_BASE_URL}/deposits/${depositId}.json`, {
+    const url = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/deposits/${depositId}.json`);
+    await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status })
@@ -810,7 +917,8 @@ export async function deleteDepositRecord(depositId: string) {
   } catch {}
 
   try {
-    await fetch(`${ADMIN_RTDB_BASE_URL}/deposits/${depositId}.json`, {
+    const url = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/deposits/${depositId}.json`);
+    await fetch(url, {
       method: 'DELETE'
     });
   } catch {}
@@ -991,7 +1099,8 @@ export async function updateWithdrawStatus(withdrawId: string, status: 'approved
 
   // Direct Sync to user's Firebase Realtime Database
   try {
-    await fetch(`${ADMIN_RTDB_BASE_URL}/withdrawals/${withdrawId}.json`, {
+    const url = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/withdrawals/${withdrawId}.json`);
+    await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status })
@@ -1023,7 +1132,8 @@ export async function deleteWithdrawRecord(withdrawId: string) {
   } catch {}
 
   try {
-    await fetch(`${ADMIN_RTDB_BASE_URL}/withdrawals/${withdrawId}.json`, {
+    const url = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/withdrawals/${withdrawId}.json`);
+    await fetch(url, {
       method: 'DELETE'
     });
   } catch {}
@@ -1050,8 +1160,10 @@ export async function clearAllDepositsAndWithdrawals() {
   } catch {}
 
   try {
-    await fetch(`${ADMIN_RTDB_BASE_URL}/deposits.json`, { method: 'DELETE' });
-    await fetch(`${ADMIN_RTDB_BASE_URL}/withdrawals.json`, { method: 'DELETE' });
+    const depUrl = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/deposits.json`);
+    const wthUrl = await withAdminAuthUrl(`${ADMIN_RTDB_BASE_URL}/withdrawals.json`);
+    await fetch(depUrl, { method: 'DELETE' });
+    await fetch(wthUrl, { method: 'DELETE' });
   } catch {}
 }
 
