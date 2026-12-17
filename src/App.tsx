@@ -62,7 +62,7 @@ import {
   updateSystemSettings,
   subscribeToDeposits,
   subscribeToWithdrawals,
-  subscribeToUsers
+  subscribeToSingleUser
 } from './utils/firebaseService';
 
 export default function App() {
@@ -268,8 +268,9 @@ export default function App() {
     };
   }, []);
 
-  // Real-time synchronization of Deposits from Firestore to display 'সফল' when approved
+  // Real-time synchronization of Deposits from RTDB to display 'সফল' when approved (logged-in users only)
   useEffect(() => {
+    if (!isLoggedIn || !userPhone) return;
     const unsub = subscribeToDeposits((firestoreDeposits) => {
       if (!firestoreDeposits || firestoreDeposits.length === 0) return;
       setDepositRecords((prev) => {
@@ -328,10 +329,11 @@ export default function App() {
       });
     });
     return () => unsub?.();
-  }, [userPhone, userName]);
+  }, [isLoggedIn, userPhone, userName]);
 
-  // Real-time synchronization of Withdrawals from Firestore to display 'সফল' when approved
+  // Real-time synchronization of Withdrawals from RTDB to display 'সফল' when approved (logged-in users only)
   useEffect(() => {
+    if (!isLoggedIn || !userPhone) return;
     const unsub = subscribeToWithdrawals((firestoreWithdrawals) => {
       if (!firestoreWithdrawals || firestoreWithdrawals.length === 0) return;
       setWithdrawRecords((prev) => {
@@ -385,13 +387,12 @@ export default function App() {
       });
     });
     return () => unsub?.();
-  }, [userPhone, userName]);
+  }, [isLoggedIn, userPhone, userName]);
 
-  // Real-time balance sync from Firestore when admin approves deposit or updates user balance
+  // Real-time single-user balance sync from RTDB (~200 bytes instead of downloading full user list)
   useEffect(() => {
-    if (!userPhone) return;
-    const unsub = subscribeToUsers((usersList) => {
-      const me = usersList.find((u) => u.phone === userPhone || u.id === userPhone);
+    if (!isLoggedIn || !userPhone) return;
+    const unsub = subscribeToSingleUser(userPhone, (me) => {
       if (me && typeof me.balance === 'number' && !isNaN(me.balance)) {
         setUserBalance((prev) => {
           if (prev !== me.balance) {
@@ -403,7 +404,7 @@ export default function App() {
       }
     });
     return () => unsub?.();
-  }, [userPhone]);
+  }, [isLoggedIn, userPhone]);
 
 
   const handleDownloadClick = async () => {

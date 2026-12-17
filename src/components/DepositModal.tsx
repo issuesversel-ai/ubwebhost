@@ -13,7 +13,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Language } from '../types';
-import { subscribeToSettings, getLocalSettings } from '../utils/firebaseService';
+import { subscribeToSettings, getLocalSettings, refreshSettingsNow } from '../utils/firebaseService';
 
 interface DepositModalProps {
   isOpen: boolean;
@@ -73,6 +73,12 @@ export const DepositModal: React.FC<DepositModalProps> = ({
     } catch {}
     return [];
   });
+
+  useEffect(() => {
+    if (isOpen) {
+      refreshSettingsNow();
+    }
+  }, [isOpen]);
 
   // Listen to Admin Panel updates in real-time
   useEffect(() => {

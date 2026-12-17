@@ -22,6 +22,20 @@ export const ADMIN_RTDB_BASE_URL = 'https://ub999-admin-default-rtdb.firebaseio.
 
 let settingsMutationEpoch = 0;
 
+export interface PollOptions {
+  intervalMs?: number;
+}
+
+const isTabVisible = () =>
+  typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
+let lastSettingsFetchAt = 0;
+let inFlightSettingsFetch: Promise<void> | null = null;
+let lastDepositsFetchAt = 0;
+let inFlightDepositsFetch: Promise<void> | null = null;
+let lastWithdrawalsFetchAt = 0;
+let inFlightWithdrawalsFetch: Promise<void> | null = null;
+
 async function withAdminAuthUrl(url: string, forceRefresh = false): Promise<string> {
   const token = await getAdminIdToken(forceRefresh);
   if (!token) return url;
@@ -317,31 +331,31 @@ function writeSettingsToLocalStorage(settings: SystemSettings) {
 // SYSTEM SETTINGS (Authoritative Cloud Sync + Anti-Revert Race Protection)
 // =========================================================================
 
-export function subscribeToSettings(callback: (settings: SystemSettings) => void) {
-  // 1. Return local settings immediately
-  callback(getLocalSettings());
+async function fetchSettingsFromRTDBShared(force = false): Promise<void> {
+  if (!force) {
+    if (inFlightSettingsFetch) return inFlightSettingsFetch;
+    if (Date.now() - lastSettingsFetchAt < 4000) return;
+  }
 
-  // 2. Fetch authoritative settings from Firebase Realtime Database
-  const fetchFromRTDB = async () => {
+  const run = (async () => {
     const startEpoch = settingsMutationEpoch;
     try {
       const res = await fetch(`${ADMIN_RTDB_BASE_URL}/settings.json?t=${Date.now()}`, {
         cache: 'no-store'
       });
       if (res.ok) {
-        // Discard stale response if an admin save started while this fetch was in-flight
+        lastSettingsFetchAt = Date.now();
         if (startEpoch !== settingsMutationEpoch) return;
 
         const cloudData = await res.json();
 
-        // If RTDB settings node is empty/null, keep UI empty (never auto-write default numbers)
         if (cloudData === null) {
           const emptySettings: SystemSettings = {
             ...DEFAULT_SETTINGS,
             updatedAt: Date.now()
           };
           writeSettingsToLocalStorage(emptySettings);
-          callback(emptySettings);
+          window.dispatchEvent(new Event('ub999_admin_config_updated'));
           return;
         }
 
@@ -399,7 +413,7 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
           };
 
           writeSettingsToLocalStorage(merged);
-          callback(merged);
+          window.dispatchEvent(new Event('ub999_admin_config_updated'));
           return;
         }
       }
@@ -412,16 +426,58 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
       if (apiRes.ok) {
         const serverData = await apiRes.json();
         if (serverData && typeof serverData === 'object') {
-          callback({ ...getLocalSettings(), ...serverData });
+          writeSettingsToLocalStorage({ ...getLocalSettings(), ...serverData });
+          window.dispatchEvent(new Event('ub999_admin_config_updated'));
         }
       }
     } catch {}
+  })();
+
+  inFlightSettingsFetch = run;
+  try {
+    await run;
+  } finally {
+    if (inFlightSettingsFetch === run) {
+      inFlightSettingsFetch = null;
+    }
+  }
+}
+
+export async function refreshSettingsNow(): Promise<void> {
+  await fetchSettingsFromRTDBShared(true);
+}
+
+export function subscribeToSettings(
+  callback: (settings: SystemSettings) => void,
+  options?: PollOptions
+) {
+  const intervalMs = options?.intervalMs ?? 30000;
+
+  // 1. Return local settings immediately
+  callback(getLocalSettings());
+
+  // 2. Fetch authoritative settings from Firebase Realtime Database (deduplicated)
+  const triggerFetch = (force = false) => {
+    fetchSettingsFromRTDBShared(force).catch(() => {});
   };
 
-  fetchFromRTDB();
-  const pollTimer = setInterval(fetchFromRTDB, 2000);
+  triggerFetch(false);
+  const pollTimer = setInterval(() => {
+    if (isTabVisible()) {
+      triggerFetch(false);
+    }
+  }, intervalMs);
 
-  // 3. Listen to local storage & cross-tab events
+  const onVisibility = () => {
+    if (isTabVisible() && Date.now() - lastSettingsFetchAt > 10000) {
+      triggerFetch(false);
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
+  // 3. Listen to local storage & cross-tab / shared fetch events
   const onLocalChange = () => {
     callback(getLocalSettings());
   };
@@ -430,6 +486,9 @@ export function subscribeToSettings(callback: (settings: SystemSettings) => void
 
   return () => {
     clearInterval(pollTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
     window.removeEventListener('storage', onLocalChange);
     window.removeEventListener('ub999_admin_config_updated', onLocalChange);
   };
@@ -745,22 +804,25 @@ function getLocalDeposits(): DepositRecord[] {
   }
 }
 
-export function subscribeToDeposits(callback: (deposits: DepositRecord[]) => void) {
-  // 1. Immediately return local deposits (filtered to today)
-  callback(getLocalDeposits());
+async function fetchDepositsFromRTDBShared(force = false): Promise<void> {
+  if (!force) {
+    if (inFlightDepositsFetch) return inFlightDepositsFetch;
+    if (Date.now() - lastDepositsFetchAt < 3000) return;
+  }
 
-  // 2. Fetch from Firebase Realtime Database
-  const fetchFromRTDB = async () => {
+  const run = (async () => {
     try {
       const res = await fetch(`${ADMIN_RTDB_BASE_URL}/deposits.json?t=${Date.now()}`);
       if (res.ok) {
+        lastDepositsFetchAt = Date.now();
         const cloudData = await res.json();
         if (cloudData === null) {
           localStorage.removeItem('ub999_all_deposits');
-          callback([]);
+          window.dispatchEvent(new Event('ub999_deposit_records_updated'));
+          return;
         } else if (cloudData && typeof cloudData === 'object') {
           const cloudDeps: DepositRecord[] = Object.values(cloudData);
-          
+
           // Auto midnight cleanup: filter to keep ONLY today's deposits
           const todayDeps = cloudDeps.filter(d => isRecordFromToday(d.createdAt));
 
@@ -774,12 +836,13 @@ export function subscribeToDeposits(callback: (deposits: DepositRecord[]) => voi
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
           localStorage.setItem('ub999_all_deposits', JSON.stringify(combined));
-          callback(combined);
+          window.dispatchEvent(new Event('ub999_deposit_records_updated'));
+          return;
         }
       }
     } catch {}
 
-    // Fallback: local dev API
+    // Fallback ONLY if RTDB request failed
     try {
       const apiRes = await fetch('/api/deposits');
       if (apiRes.ok) {
@@ -797,14 +860,51 @@ export function subscribeToDeposits(callback: (deposits: DepositRecord[]) => voi
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
           localStorage.setItem('ub999_all_deposits', JSON.stringify(combined));
-          callback(combined);
+          window.dispatchEvent(new Event('ub999_deposit_records_updated'));
         }
       }
     } catch {}
+  })();
+
+  inFlightDepositsFetch = run;
+  try {
+    await run;
+  } finally {
+    if (inFlightDepositsFetch === run) {
+      inFlightDepositsFetch = null;
+    }
+  }
+}
+
+export function subscribeToDeposits(
+  callback: (deposits: DepositRecord[]) => void,
+  options?: PollOptions
+) {
+  const intervalMs = options?.intervalMs ?? 30000;
+
+  // 1. Immediately return local deposits (filtered to today)
+  callback(getLocalDeposits());
+
+  // 2. Fetch from Firebase Realtime Database (visibility-aware & deduplicated)
+  const triggerFetch = () => {
+    fetchDepositsFromRTDBShared(false).catch(() => {});
   };
 
-  fetchFromRTDB();
-  const pollTimer = setInterval(fetchFromRTDB, 2000);
+  triggerFetch();
+  const pollTimer = setInterval(() => {
+    if (isTabVisible()) {
+      triggerFetch();
+    }
+  }, intervalMs);
+
+  const onVisibility = () => {
+    if (isTabVisible() && Date.now() - lastDepositsFetchAt > 10000) {
+      triggerFetch();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
 
   // 3. Local events
   const onLocal = () => callback(getLocalDeposits());
@@ -813,6 +913,9 @@ export function subscribeToDeposits(callback: (deposits: DepositRecord[]) => voi
 
   return () => {
     clearInterval(pollTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
     window.removeEventListener('storage', onLocal);
     window.removeEventListener('ub999_deposit_records_updated', onLocal);
   };
@@ -980,17 +1083,22 @@ function getLocalWithdrawals(): WithdrawRecord[] {
   }
 }
 
-export function subscribeToWithdrawals(callback: (withdrawals: WithdrawRecord[]) => void) {
-  callback(getLocalWithdrawals());
+async function fetchWithdrawalsFromRTDBShared(force = false): Promise<void> {
+  if (!force) {
+    if (inFlightWithdrawalsFetch) return inFlightWithdrawalsFetch;
+    if (Date.now() - lastWithdrawalsFetchAt < 3000) return;
+  }
 
-  const fetchFromRTDB = async () => {
+  const run = (async () => {
     try {
       const res = await fetch(`${ADMIN_RTDB_BASE_URL}/withdrawals.json?t=${Date.now()}`);
       if (res.ok) {
+        lastWithdrawalsFetchAt = Date.now();
         const cloudData = await res.json();
         if (cloudData === null) {
           localStorage.removeItem('ub999_all_withdrawals');
-          callback([]);
+          window.dispatchEvent(new Event('ub999_withdraw_records_updated'));
+          return;
         } else if (cloudData && typeof cloudData === 'object') {
           const cloudWths: WithdrawRecord[] = Object.values(cloudData);
 
@@ -1007,12 +1115,13 @@ export function subscribeToWithdrawals(callback: (withdrawals: WithdrawRecord[])
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
           localStorage.setItem('ub999_all_withdrawals', JSON.stringify(combined));
-          callback(combined);
+          window.dispatchEvent(new Event('ub999_withdraw_records_updated'));
+          return;
         }
       }
     } catch {}
 
-    // Fallback: local dev API
+    // Fallback ONLY if RTDB request failed
     try {
       const apiRes = await fetch('/api/withdrawals');
       if (apiRes.ok) {
@@ -1030,14 +1139,48 @@ export function subscribeToWithdrawals(callback: (withdrawals: WithdrawRecord[])
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
           localStorage.setItem('ub999_all_withdrawals', JSON.stringify(combined));
-          callback(combined);
+          window.dispatchEvent(new Event('ub999_withdraw_records_updated'));
         }
       }
     } catch {}
+  })();
+
+  inFlightWithdrawalsFetch = run;
+  try {
+    await run;
+  } finally {
+    if (inFlightWithdrawalsFetch === run) {
+      inFlightWithdrawalsFetch = null;
+    }
+  }
+}
+
+export function subscribeToWithdrawals(
+  callback: (withdrawals: WithdrawRecord[]) => void,
+  options?: PollOptions
+) {
+  const intervalMs = options?.intervalMs ?? 30000;
+  callback(getLocalWithdrawals());
+
+  const triggerFetch = () => {
+    fetchWithdrawalsFromRTDBShared(false).catch(() => {});
   };
 
-  fetchFromRTDB();
-  const pollTimer = setInterval(fetchFromRTDB, 2000);
+  triggerFetch();
+  const pollTimer = setInterval(() => {
+    if (isTabVisible()) {
+      triggerFetch();
+    }
+  }, intervalMs);
+
+  const onVisibility = () => {
+    if (isTabVisible() && Date.now() - lastWithdrawalsFetchAt > 10000) {
+      triggerFetch();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
 
   const onLocal = () => callback(getLocalWithdrawals());
   window.addEventListener('storage', onLocal);
@@ -1045,6 +1188,9 @@ export function subscribeToWithdrawals(callback: (withdrawals: WithdrawRecord[])
 
   return () => {
     clearInterval(pollTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
     window.removeEventListener('storage', onLocal);
     window.removeEventListener('ub999_withdraw_records_updated', onLocal);
   };
@@ -1193,13 +1339,81 @@ function getLocalUsers(): UserRecord[] {
   }
 }
 
-export function subscribeToUsers(callback: (users: UserRecord[]) => void) {
+export function subscribeToSingleUser(
+  userIdOrPhone: string,
+  callback: (user: UserRecord | null) => void,
+  options?: PollOptions
+) {
+  const cleanId = String(userIdOrPhone || '').replace(/[^0-9a-zA-Z_]/g, '');
+  if (!cleanId) return () => {};
+
+  const intervalMs = options?.intervalMs ?? 30000;
+  let lastFetchAt = 0;
+
+  const emitLocal = () => {
+    const local = getLocalUsers();
+    const match = local.find(
+      (u) => u.id === userIdOrPhone || u.phone === userIdOrPhone || u.id === cleanId || u.phone === cleanId
+    );
+    if (match) callback(match);
+  };
+  emitLocal();
+
+  const fetchSingleUser = async () => {
+    try {
+      const res = await fetch(`${ADMIN_RTDB_BASE_URL}/users/${cleanId}.json?t=${Date.now()}`);
+      if (res.ok) {
+        lastFetchAt = Date.now();
+        const cloudUser = await res.json();
+        if (cloudUser && typeof cloudUser === 'object') {
+          callback(cloudUser as UserRecord);
+        }
+      }
+    } catch {}
+  };
+
+  fetchSingleUser();
+  const pollTimer = setInterval(() => {
+    if (isTabVisible()) {
+      fetchSingleUser();
+    }
+  }, intervalMs);
+
+  const onVisibility = () => {
+    if (isTabVisible() && Date.now() - lastFetchAt > 10000) {
+      fetchSingleUser();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
+  window.addEventListener('storage', emitLocal);
+  window.addEventListener('ub999_users_updated', emitLocal);
+
+  return () => {
+    clearInterval(pollTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
+    window.removeEventListener('storage', emitLocal);
+    window.removeEventListener('ub999_users_updated', emitLocal);
+  };
+}
+
+export function subscribeToUsers(
+  callback: (users: UserRecord[]) => void,
+  options?: PollOptions
+) {
+  const intervalMs = options?.intervalMs ?? 15000;
+  let lastFetchAt = 0;
   callback(getLocalUsers());
 
   const fetchFromRTDB = async () => {
     try {
       const res = await fetch(`${ADMIN_RTDB_BASE_URL}/users.json?t=${Date.now()}`);
       if (res.ok) {
+        lastFetchAt = Date.now();
         const cloudData = await res.json();
         if (cloudData && typeof cloudData === 'object') {
           const cloudUsers: UserRecord[] = Object.values(cloudData);
@@ -1213,10 +1427,11 @@ export function subscribeToUsers(callback: (users: UserRecord[]) => void) {
             callback(combined);
           }
         }
+        return;
       }
     } catch {}
 
-    // Fallback: local dev API
+    // Fallback ONLY if RTDB request failed
     try {
       const apiRes = await fetch('/api/users');
       if (apiRes.ok) {
@@ -1235,7 +1450,20 @@ export function subscribeToUsers(callback: (users: UserRecord[]) => void) {
   };
 
   fetchFromRTDB();
-  const pollTimer = setInterval(fetchFromRTDB, 2000);
+  const pollTimer = setInterval(() => {
+    if (isTabVisible()) {
+      fetchFromRTDB();
+    }
+  }, intervalMs);
+
+  const onVisibility = () => {
+    if (isTabVisible() && Date.now() - lastFetchAt > 10000) {
+      fetchFromRTDB();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
 
   const onLocal = () => callback(getLocalUsers());
   window.addEventListener('storage', onLocal);
@@ -1243,6 +1471,9 @@ export function subscribeToUsers(callback: (users: UserRecord[]) => void) {
 
   return () => {
     clearInterval(pollTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
     window.removeEventListener('storage', onLocal);
     window.removeEventListener('ub999_users_updated', onLocal);
   };

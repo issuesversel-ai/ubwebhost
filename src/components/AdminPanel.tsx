@@ -204,15 +204,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToMain, onOpenSign
       if (s.activeNagadIndex !== undefined) {
         setActiveNagadIdx(s.activeNagadIndex);
       }
-    });
+    }, { intervalMs: 8000 });
 
     const unsubSignals = subscribeToLiveSignals((sig) => {
       setSignals(sig);
     });
 
-    const unsubDeposits = subscribeToDeposits((deps) => setDeposits(deps));
-    const unsubWithdrawals = subscribeToWithdrawals((wths) => setWithdrawals(wths));
-    const unsubUsers = subscribeToUsers((u) => setUsers(u));
+    const unsubDeposits = subscribeToDeposits((deps) => setDeposits(deps), { intervalMs: 5000 });
+    const unsubWithdrawals = subscribeToWithdrawals((wths) => setWithdrawals(wths), { intervalMs: 5000 });
+    const unsubUsers = subscribeToUsers((u) => setUsers(u), { intervalMs: 10000 });
 
     return () => {
       unsubSettings?.();
